@@ -57,6 +57,7 @@ class Assistant(
         private const val MODEL_NAME = "vosk-model-small-en-us-0.15"
         private const val MODEL_URL = "https://alphacephei.com/vosk/models/$MODEL_NAME.zip"
         private const val GRAMMAR = "[\"hey dash\", \"dash\", \"[unk]\"]"
+        private val FALLBACK_MODELS = listOf("gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite")
     }
 
     var state by mutableStateOf(AState.OFF)
@@ -325,16 +326,31 @@ class Assistant(
         }
         state = AState.THINKING
         scope.launch {
-            val reply = try {
-                withContext(Dispatchers.IO) { gemini(q, key) }
-            } catch (e: Exception) {
-                "Sorry, I couldn't reach Gemini. ${e.message ?: ""}"
+            val reply = withContext(Dispatchers.IO) {
+                // Try the chosen model first, then lighter fallbacks if Google is busy.
+                val models = (listOf(prefs.geminiModel) + FALLBACK_MODELS).distinct()
+                var lastError = ""
+                var result: String? = null
+                for (m in models) {
+                    try {
+                        result = gemini(q, key, m)
+                        break
+                    } catch (e: Exception) {
+                        lastError = e.message ?: ""
+                        val msg = lastError.lowercase()
+                        val tryNext = msg.contains("demand") || msg.contains("overloaded") ||
+                            msg.contains("unavailable") || msg.contains("not found") ||
+                            msg.contains("quota") || msg.contains("503") || msg.contains("429")
+                        if (!tryNext) break
+                    }
+                }
+                result ?: "Sorry, I couldn't reach Gemini. $lastError"
             }
             if (active) speak(reply.ifBlank { "I don't have an answer for that." })
         }
     }
 
-    private fun gemini(q: String, key: String): String {
+    private fun gemini(q: String, key: String, modelName: String): String {
         val now = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, h:mm a", Locale.ENGLISH))
         val sys = "You are Dash, a friendly voice assistant on a desk display in ${prefs.placeName}, India. " +
             "It is now $now. $weatherContext " +
@@ -344,7 +360,7 @@ class Assistant(
             .put("contents", JSONArray().put(
                 JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", q))),
             ))
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/${prefs.geminiModel}:generateContent"
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent"
         val req = Request.Builder()
             .url(url)
             .header("x-goog-api-key", key)

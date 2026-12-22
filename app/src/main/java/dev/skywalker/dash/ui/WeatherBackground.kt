@@ -58,8 +58,8 @@ fun WeatherBackground(sky: Sky, isDay: Boolean, modifier: Modifier = Modifier) {
                 val a = 0.25f + 0.75f * abs(sin(t * s[3] + s[2]))
                 drawCircle(Color.White.copy(alpha = a * 0.9f), radius = 1.6f + s[3], center = Offset(s[0] * w, s[1] * h))
             }
-            drawCircle(c(0xFFF4F1E1), radius = h * 0.07f, center = Offset(w * 0.86f, h * 0.17f))
-            drawCircle(gradientFor(sky, isDay)[0], radius = h * 0.065f, center = Offset(w * 0.875f, h * 0.155f))
+            drawCircle(c(0xFFF4F1E1), radius = h * 0.07f, center = Offset(w * 0.535f, h * 0.15f))
+            drawCircle(gradientFor(sky, isDay)[0], radius = h * 0.065f, center = Offset(w * 0.55f, h * 0.135f))
         }
 
         val cloudCount = when (sky) {
@@ -123,7 +123,7 @@ fun WeatherBackground(sky: Sky, isDay: Boolean, modifier: Modifier = Modifier) {
 }
 
 private fun DrawScope.drawSun(t: Float, w: Float, h: Float) {
-    val center = Offset(w * 0.86f, h * 0.18f)
+    val center = Offset(w * 0.535f, h * 0.15f)
     val pulse = 1f + 0.04f * sin(t * 0.8f)
     drawCircle(
         Brush.radialGradient(

@@ -44,9 +44,13 @@ object CalendarRepo {
                 builder.build(), projection, null, null,
                 "${CalendarContract.Instances.BEGIN} ASC",
             )?.use { c ->
+                val seen = HashSet<String>()
                 while (c.moveToNext() && out.size < max) {
                     val end = c.getLong(2)
                     if (end < now) continue
+                    // Same event from several calendars (e.g. holiday calendars) -> show once
+                    val dedupeKey = (c.getString(0) ?: "").trim().lowercase() + "|" + c.getLong(1)
+                    if (!seen.add(dedupeKey)) continue
                     out += CalEvent(
                         title = c.getString(0)?.takeIf { it.isNotBlank() } ?: "(No title)",
                         begin = c.getLong(1),
