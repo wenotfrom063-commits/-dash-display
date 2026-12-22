@@ -41,4 +41,17 @@ class Prefs(context: Context) {
     var nightDim: Boolean
         get() = bool("nightDim", true)
         set(v) = putBool("nightDim", v)
+
+    /** Alarm as minutes after midnight, -1 = none. */
+    var alarmMinutes: Int
+        get() = sp.getInt("alarmMin", -1)
+        set(v) = sp.edit().putInt("alarmMin", v).apply()
+
+    var sunrise: Boolean
+        get() = bool("sunrise", true)
+        set(v) = putBool("sunrise", v)
+
+    var photoBackground: Boolean
+        get() = bool("photoBg", false)
+        set(v) = putBool("photoBg", v)
 }

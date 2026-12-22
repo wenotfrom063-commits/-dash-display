@@ -43,6 +43,8 @@ fun SettingsScreen(
     onCancel: () -> Unit,
     onChooseHomeApp: () -> Unit,
     onAppPermissions: () -> Unit,
+    musicAccess: Boolean,
+    onMusicAccess: () -> Unit,
 ) {
     var key by remember { mutableStateOf(prefs.geminiKey) }
     var showKey by remember { mutableStateOf(false) }
@@ -53,6 +55,9 @@ fun SettingsScreen(
     var wake by remember { mutableStateOf(prefs.wakeWordEnabled) }
     var h24 by remember { mutableStateOf(prefs.use24h) }
     var dim by remember { mutableStateOf(prefs.nightDim) }
+    var sunrise by remember { mutableStateOf(prefs.sunrise) }
+    var photoBg by remember { mutableStateOf(prefs.photoBackground) }
+    var alarmMin by remember { mutableStateOf(prefs.alarmMinutes) }
 
     BackHandler { onCancel() }
 
@@ -109,6 +114,19 @@ fun SettingsScreen(
         Text("Display", fontSize = 18.sp, color = Color(0xFFFFC857))
         SwitchRow("24-hour clock", h24) { h24 = it }
         SwitchRow("Dim the screen at night (11 PM – 6 AM)", dim) { dim = it }
+        SwitchRow("Photo background (photos from an album named “Dash”, or your recent photos)", photoBg) { photoBg = it }
+
+        Spacer(Modifier.height(12.dp))
+        Text("Alarm", fontSize = 18.sp, color = Color(0xFFFFC857))
+        Text(
+            if (alarmMin >= 0) "Alarm set for %d:%02d %s. Say “Hey Dash, cancel the alarm” or tap below.".format(
+                if (alarmMin / 60 % 12 == 0) 12 else alarmMin / 60 % 12, alarmMin % 60, if (alarmMin >= 720) "PM" else "AM",
+            ) else "No alarm. Say “Hey Dash, set an alarm for 6:30 AM”. Timers: “Hey Dash, set a 10 minute timer”.",
+            color = Color.White.copy(alpha = 0.8f),
+            fontSize = 14.sp,
+        )
+        if (alarmMin >= 0) OutlinedButton(onClick = { alarmMin = -1 }) { Text("Clear alarm") }
+        SwitchRow("Sunrise wake-up: brighten the screen 15 minutes before the alarm", sunrise) { sunrise = it }
 
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -121,6 +139,9 @@ fun SettingsScreen(
                 prefs.wakeWordEnabled = wake
                 prefs.use24h = h24
                 prefs.nightDim = dim
+                prefs.sunrise = sunrise
+                prefs.photoBackground = photoBg
+                if (alarmMin < 0) prefs.alarmMinutes = -1
                 onSaved()
             }) { Text("Save") }
             OutlinedButton(onClick = onCancel) { Text("Cancel") }
@@ -130,7 +151,15 @@ fun SettingsScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(onClick = onChooseHomeApp) { Text("Choose Home app") }
             OutlinedButton(onClick = onAppPermissions) { Text("App permissions") }
+            OutlinedButton(onClick = onMusicAccess) { Text(if (musicAccess) "Music display: on ✓" else "Show music playing") }
         }
+        if (!musicAccess) Text(
+            "To show music: tap 'Show music playing' and turn on Dash. If Android says it's a restricted setting, " +
+                "go to App permissions → ⋮ (top right) → Allow restricted settings, then try again.",
+            fontSize = 13.sp,
+            color = Color.White.copy(alpha = 0.6f),
+            modifier = Modifier.padding(top = 6.dp),
+        )
         Text(
             "Set Dash as the Home app so it opens automatically after a restart. " +
                 "To leave Dash, choose your normal launcher here again.",

@@ -1,8 +1,11 @@
 package dev.skywalker.dash.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -36,6 +40,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
@@ -45,9 +53,13 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.skywalker.dash.AState
+import dev.skywalker.dash.Alarms
+import dev.skywalker.dash.PhotoRepo
 import dev.skywalker.dash.Assistant
 import dev.skywalker.dash.CalEvent
 import dev.skywalker.dash.CalendarRepo
+import dev.skywalker.dash.NowPlayingWatcher
+import dev.skywalker.dash.Track
 import dev.skywalker.dash.Prefs
 import dev.skywalker.dash.Sky
 import dev.skywalker.dash.Weather
@@ -92,7 +104,10 @@ private fun T(
 fun DashScreen(
     prefs: Prefs,
     assistant: Assistant,
+    music: NowPlayingWatcher,
+    alarms: Alarms,
     night: Boolean,
+    sunrise: Float?,
     refreshKey: Int,
     onOpenSettings: () -> Unit,
 ) {
@@ -125,6 +140,7 @@ fun DashScreen(
     val now by produceState(LocalDateTime.now()) {
         while (true) {
             value = LocalDateTime.now()
+            alarms.tick(value)
             delay(1000L - System.currentTimeMillis() % 1000L)
         }
     }
@@ -137,7 +153,11 @@ fun DashScreen(
     val (sx, sy) = shifts[now.minute % shifts.size]
 
     Box(Modifier.fillMaxSize()) {
-        WeatherBackground(sky, isDay, Modifier.fillMaxSize())
+        if (prefs.photoBackground && PhotoRepo.hasPermission(ctx)) {
+            PhotoBackground(refreshKey, fallback = { WeatherBackground(sky, isDay, Modifier.fillMaxSize()) })
+        } else {
+            WeatherBackground(sky, isDay, Modifier.fillMaxSize())
+        }
 
         Row(
             Modifier
@@ -208,6 +228,10 @@ fun DashScreen(
             // ---------- Right: calendar + days ----------
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 CalendarCard(events, CalendarRepo.hasPermission(ctx), Modifier.weight(1f).fillMaxWidth())
+                music.track?.let { tr ->
+                    Spacer(Modifier.height(10.dp))
+                    NowPlayingCard(tr, music)
+                }
                 Spacer(Modifier.height(12.dp))
                 if (w != null) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -235,6 +259,10 @@ fun DashScreen(
                 AState.OFF, AState.ERROR -> assistant.status
                 else -> ""
             }
+            if (alarms.alarmMin >= 0) {
+                T("⏰ ${alarms.alarmLabel()}", 14.sp, color = Color.White.copy(alpha = 0.85f))
+                Spacer(Modifier.width(12.dp))
+            }
             if (statusText.isNotBlank()) T(statusText, 13.sp, color = Color.White.copy(alpha = 0.75f))
             Spacer(Modifier.width(10.dp))
             T(
@@ -260,7 +288,98 @@ fun DashScreen(
             AssistantBubble(assistant)
         }
 
-        if (night) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
+        // Timer countdown, top centre
+        if (alarms.timerEnd != 0L) {
+            val left = alarms.timerRemainingSec()
+            val text = if (left >= 3600) "%d:%02d:%02d".format(left / 3600, left % 3600 / 60, left % 60)
+            else "%d:%02d".format(left / 60, left % 60)
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.5f))
+                    .border(1.5.dp, Accent, RoundedCornerShape(50))
+                    .clickable { alarms.cancelTimer() }
+                    .padding(horizontal = 18.dp, vertical = 4.dp),
+            ) { T("⏱ $text", 28.sp, weight = FontWeight.Medium) }
+        }
+
+        if (night && sunrise == null) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
+        if (sunrise != null) {
+            // Warm sunrise glow that fades in before the alarm
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFFFFB347).copy(alpha = 0.10f + 0.25f * sunrise), Color(0xFFFF6F3C).copy(alpha = 0.20f * sunrise)),
+                    ),
+                ),
+            )
+        }
+
+        // Ringing: full screen, tap anywhere to stop
+        alarms.ringing?.let { msg ->
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color(0xEE1A1208))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { alarms.stopRinging() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    T(msg, 44.sp, weight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(16.dp))
+                    T("Tap anywhere to stop", 20.sp, color = Accent)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoBackground(refreshKey: Int, fallback: @Composable () -> Unit) {
+    val ctx = LocalContext.current
+    var photos by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+    var current by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(refreshKey) {
+        while (true) {
+            photos = withContext(Dispatchers.IO) { PhotoRepo.list(ctx) }
+            delay(30 * 60_000L)
+        }
+    }
+    LaunchedEffect(photos) {
+        var i = 0
+        while (photos.isNotEmpty()) {
+            val uri = photos[i % photos.size]
+            val bmp = withContext(Dispatchers.IO) { PhotoRepo.load(ctx, uri) }
+            if (bmp != null) current = bmp.asImageBitmap()
+            i++
+            delay(30_000L)
+        }
+    }
+    val img = current
+    if (img == null) {
+        fallback()
+        return
+    }
+    Box(Modifier.fillMaxSize()) {
+        Crossfade(targetState = img, animationSpec = tween(1500), label = "photo") { b ->
+            Image(
+                bitmap = b,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        // Darken so the clock stays readable
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Black.copy(alpha = 0.25f), Color.Black.copy(alpha = 0.45f))),
+            ),
+        )
     }
 }
 
@@ -333,4 +452,47 @@ private fun AssistantBubble(a: Assistant) {
             if (a.answer.isNotBlank()) T(a.answer, 20.sp, maxLines = 4)
         }
     }
+}
+
+@Composable
+private fun NowPlayingCard(tr: Track, music: NowPlayingWatcher) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color.Black.copy(alpha = 0.42f))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (tr.art != null) {
+            Image(
+                bitmap = tr.art.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)),
+            )
+        } else {
+            Box(
+                Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) { T("🎵", 24.sp) }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            T(tr.title, 17.sp, weight = FontWeight.SemiBold)
+            val sub = listOf(tr.artist, tr.app).filter { it.isNotBlank() }.joinToString(" · ")
+            if (sub.isNotBlank()) T(sub, 13.sp, color = Color.White.copy(alpha = 0.75f))
+        }
+        MusicButton("⏮") { music.previous() }
+        MusicButton(if (tr.playing) "⏸" else "▶") { music.playPause() }
+        MusicButton("⏭") { music.next() }
+    }
+}
+
+@Composable
+private fun MusicButton(symbol: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(44.dp).clip(RoundedCornerShape(50)).clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) { T(symbol, 22.sp) }
 }

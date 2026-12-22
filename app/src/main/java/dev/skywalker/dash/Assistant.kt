@@ -72,6 +72,13 @@ class Assistant(
     /** Short weather summary the UI keeps updated, passed to Gemini as context. */
     var weatherContext: String = ""
 
+    /** Hooks so music can pause while Dash listens and talks. */
+    var onVoiceStart: () -> Unit = {}
+    var onVoiceEnd: () -> Unit = {}
+
+    /** Local commands (timers, alarms). Returns a reply, or null to ask Gemini. */
+    var commandHandler: (String) -> String? = { null }
+
     private val main = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder().callTimeout(45, TimeUnit.SECONDS).build()
 
@@ -274,6 +281,7 @@ class Assistant(
         main.removeCallbacks(clearRunnable)
         heard = ""; answer = ""
         state = AState.LISTENING
+        try { onVoiceStart() } catch (_: Exception) {}
         try { tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 150) } catch (_: Exception) {}
         main.postDelayed({ listenForQuestion() }, 350)
     }
@@ -319,6 +327,11 @@ class Assistant(
     }
 
     private fun ask(q: String) {
+        val local = try { commandHandler(q) } catch (_: Exception) { null }
+        if (local != null) {
+            speak(local)
+            return
+        }
         val key = prefs.geminiKey
         if (key.isBlank()) {
             speak("Please add your Gemini API key in Dash settings first.")
@@ -400,6 +413,7 @@ class Assistant(
     private fun afterAnswer() {
         if (state != AState.SPEAKING) return
         state = AState.IDLE
+        try { onVoiceEnd() } catch (_: Exception) {}
         if (active && prefs.wakeWordEnabled && model != null) startWake()
         main.removeCallbacks(clearRunnable)
         main.postDelayed(clearRunnable, 15000)

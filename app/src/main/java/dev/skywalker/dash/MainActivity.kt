@@ -30,6 +30,12 @@ import java.time.LocalTime
 class MainActivity : ComponentActivity() {
     private lateinit var prefs: Prefs
     private lateinit var assistant: Assistant
+    private lateinit var music: NowPlayingWatcher
+    private lateinit var alarms: Alarms
+    private var sunrise by mutableStateOf<Float?>(null)
+
+    private val photoPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refreshKey++ }
 
     private var refreshKey by mutableIntStateOf(0)
     private var night by mutableStateOf(false)
@@ -46,6 +52,12 @@ class MainActivity : ComponentActivity() {
         prefs = Prefs(this)
         assistant = Assistant(this, prefs, lifecycleScope)
         assistant.init()
+        music = NowPlayingWatcher(this)
+        assistant.onVoiceStart = { music.pauseForVoice() }
+        assistant.onVoiceEnd = { music.resumeAfterVoice() }
+        alarms = Alarms(this, prefs)
+        val commands = Commands(alarms)
+        assistant.commandHandler = { commands.handle(it) }
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -66,6 +78,10 @@ class MainActivity : ComponentActivity() {
                         version = version,
                         onSaved = {
                             showSettings = false
+                            alarms.reload()
+                            if (prefs.photoBackground && !PhotoRepo.hasPermission(this)) {
+                                photoPermissionLauncher.launch(PhotoRepo.permissions())
+                            }
                             refreshKey++
                             updateNight()
                             hideSystemBars()
@@ -79,12 +95,17 @@ class MainActivity : ComponentActivity() {
                         onAppPermissions = {
                             open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
                         },
+                        musicAccess = music.hasAccess,
+                        onMusicAccess = { open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
                     )
                 } else {
                     DashScreen(
                         prefs = prefs,
                         assistant = assistant,
+                        music = music,
+                        alarms = alarms,
                         night = night,
+                        sunrise = sunrise,
                         refreshKey = refreshKey,
                         onOpenSettings = { showSettings = true },
                     )
@@ -99,16 +120,27 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             while (true) {
                 updateNight()
-                delay(60_000L)
+                delay(5_000L)
             }
         }
     }
 
+    private var lastBrightness = -2f
+
     private fun updateNight() {
         val h = LocalTime.now().hour
         night = prefs.nightDim && (h >= 23 || h < 6)
-        window.attributes = window.attributes.apply {
-            screenBrightness = if (night) 0.02f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        sunrise = alarms.sunriseProgress()
+        val s = sunrise
+        val brightness = when {
+            alarms.ringing != null -> 1f
+            s != null -> 0.02f + 0.98f * s * s
+            night -> 0.02f
+            else -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
+        if (brightness != lastBrightness) {
+            lastBrightness = brightness
+            window.attributes = window.attributes.apply { screenBrightness = brightness }
         }
     }
 
@@ -130,14 +162,17 @@ class MainActivity : ComponentActivity() {
         hideSystemBars()
         updateNight()
         assistant.start()
+        music.start()
     }
 
     override fun onPause() {
         assistant.stop()
+        music.stop()
         super.onPause()
     }
 
     override fun onDestroy() {
+        alarms.release()
         assistant.destroy()
         super.onDestroy()
     }
