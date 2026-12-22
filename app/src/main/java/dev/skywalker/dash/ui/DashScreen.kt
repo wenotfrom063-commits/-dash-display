@@ -140,7 +140,6 @@ fun DashScreen(
     val now by produceState(LocalDateTime.now()) {
         while (true) {
             value = LocalDateTime.now()
-            alarms.tick(value)
             delay(1000L - System.currentTimeMillis() % 1000L)
         }
     }
@@ -253,7 +252,7 @@ fun DashScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val statusText = when (assistant.state) {
-                AState.WAITING_WAKE -> "🎙 Say “Hey Dash”"
+                AState.WAITING_WAKE -> "🎙 Say “Hey Flash”"
                 AState.IDLE -> if (prefs.wakeWordEnabled) "" else "Tap the clock to talk"
                 AState.LOADING -> assistant.status
                 AState.OFF, AState.ERROR -> assistant.status

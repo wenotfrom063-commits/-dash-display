@@ -118,9 +118,11 @@ class MainActivity : ComponentActivity() {
         if (needed.isNotEmpty()) permissionLauncher.launch(needed.toTypedArray())
 
         lifecycleScope.launch {
+            var n = 0
             while (true) {
-                updateNight()
-                delay(5_000L)
+                alarms.tick(java.time.LocalDateTime.now())
+                if (n++ % 5 == 0) updateNight()
+                delay(1_000L)
             }
         }
     }

@@ -11,7 +11,7 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 
-/** Photos for the background slideshow: an album named "Dash" if it exists, otherwise recent photos. */
+/** Photos for the background slideshow: an album named "Flash" (or "Dash") if it exists, otherwise recent photos. */
 object PhotoRepo {
     fun permissions(): Array<String> = when {
         Build.VERSION.SDK_INT >= 34 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
@@ -39,7 +39,7 @@ object PhotoRepo {
                 }
             }
         } catch (_: Exception) {}
-        val dash = all.filter { it.second.equals("Dash", ignoreCase = true) }.map { it.first }
+        val dash = all.filter { it.second.equals("Flash", ignoreCase = true) || it.second.equals("Dash", ignoreCase = true) }.map { it.first }
         return (dash.ifEmpty { all.take(300).map { it.first } }).shuffled()
     }
 

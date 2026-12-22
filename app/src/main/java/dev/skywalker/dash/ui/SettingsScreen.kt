@@ -69,7 +69,7 @@ fun SettingsScreen(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 40.dp, vertical = 24.dp),
     ) {
-        Text("Dash settings", fontSize = 28.sp, color = Color.White)
+        Text("Flash settings", fontSize = 28.sp, color = Color.White)
         Text("Version $version", fontSize = 13.sp, color = Color.White.copy(alpha = 0.6f))
         Spacer(Modifier.height(16.dp))
 
@@ -94,7 +94,7 @@ fun SettingsScreen(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        SwitchRow("Wake word “Hey Dash” (otherwise tap the clock to talk)", wake) { wake = it }
+        SwitchRow("Wake word “Hey Flash” (otherwise tap the clock to talk)", wake) { wake = it }
 
         Spacer(Modifier.height(12.dp))
         Text("Location (for weather)", fontSize = 18.sp, color = Color(0xFFFFC857))
@@ -114,14 +114,14 @@ fun SettingsScreen(
         Text("Display", fontSize = 18.sp, color = Color(0xFFFFC857))
         SwitchRow("24-hour clock", h24) { h24 = it }
         SwitchRow("Dim the screen at night (11 PM – 6 AM)", dim) { dim = it }
-        SwitchRow("Photo background (photos from an album named “Dash”, or your recent photos)", photoBg) { photoBg = it }
+        SwitchRow("Photo background (photos from an album named “Flash”, or your recent photos)", photoBg) { photoBg = it }
 
         Spacer(Modifier.height(12.dp))
         Text("Alarm", fontSize = 18.sp, color = Color(0xFFFFC857))
         Text(
-            if (alarmMin >= 0) "Alarm set for %d:%02d %s. Say “Hey Dash, cancel the alarm” or tap below.".format(
+            if (alarmMin >= 0) "Alarm set for %d:%02d %s. Say “Hey Flash, cancel the alarm” or tap below.".format(
                 if (alarmMin / 60 % 12 == 0) 12 else alarmMin / 60 % 12, alarmMin % 60, if (alarmMin >= 720) "PM" else "AM",
-            ) else "No alarm. Say “Hey Dash, set an alarm for 6:30 AM”. Timers: “Hey Dash, set a 10 minute timer”.",
+            ) else "No alarm. Say “Hey Flash, set an alarm for 6:30 AM”. Timers: “Hey Flash, set a 10 minute timer”.",
             color = Color.White.copy(alpha = 0.8f),
             fontSize = 14.sp,
         )
@@ -154,19 +154,28 @@ fun SettingsScreen(
             OutlinedButton(onClick = onMusicAccess) { Text(if (musicAccess) "Music display: on ✓" else "Show music playing") }
         }
         if (!musicAccess) Text(
-            "To show music: tap 'Show music playing' and turn on Dash. If Android says it's a restricted setting, " +
+            "To show music: tap 'Show music playing' and turn on Flash. If Android says it's a restricted setting, " +
                 "go to App permissions → ⋮ (top right) → Allow restricted settings, then try again.",
             fontSize = 13.sp,
             color = Color.White.copy(alpha = 0.6f),
             modifier = Modifier.padding(top = 6.dp),
         )
         Text(
-            "Set Dash as the Home app so it opens automatically after a restart. " +
-                "To leave Dash, choose your normal launcher here again.",
+            "Set Flash as the Home app so it opens automatically after a restart. " +
+                "To leave Flash, choose your normal launcher here again.",
             fontSize = 13.sp,
             color = Color.White.copy(alpha = 0.6f),
             modifier = Modifier.padding(top = 6.dp),
         )
+        Spacer(Modifier.height(16.dp))
+        Text("Recent problems", fontSize = 18.sp, color = Color(0xFFFFC857))
+        if (dev.skywalker.dash.DebugLog.lines.isEmpty()) {
+            Text("None so far 👍", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp)
+        } else {
+            for (line in dev.skywalker.dash.DebugLog.lines) {
+                Text(line, color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp)
+            }
+        }
         Spacer(Modifier.height(40.dp))
     }
 }

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -45,7 +46,7 @@ import org.vosk.android.RecognitionListener as VoskListener
 enum class AState { OFF, LOADING, WAITING_WAKE, IDLE, LISTENING, THINKING, SPEAKING, ERROR }
 
 /**
- * Wake word ("Hey Dash") runs offline with Vosk.
+ * Wake word ("Hey Flash") runs offline with Vosk.
  * After the wake word: Android speech-to-text -> Gemini -> text-to-speech.
  */
 class Assistant(
@@ -56,7 +57,7 @@ class Assistant(
     companion object {
         private const val MODEL_NAME = "vosk-model-small-en-us-0.15"
         private const val MODEL_URL = "https://alphacephei.com/vosk/models/$MODEL_NAME.zip"
-        private const val GRAMMAR = "[\"hey dash\", \"dash\", \"[unk]\"]"
+        private const val GRAMMAR = "[\"hey flash\", \"flash\", \"[unk]\"]"
         private val FALLBACK_MODELS = listOf("gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite")
     }
 
@@ -91,6 +92,13 @@ class Assistant(
     private var ttsReady = false
     private var active = false
     private var tone: ToneGenerator? = null
+
+    // Conversation memory: alternating user/model turns, cleared after a quiet spell.
+    private val history = mutableListOf<Pair<String, String>>()
+    private var lastExchange = 0L
+    private var followUp = false          // true = listening for a follow-up without the wake word
+    private var endConversation = false
+    private var offerFollowUp = false     // set after a real Gemini answer
 
     private val clearRunnable = Runnable {
         if (state == AState.WAITING_WAKE || state == AState.IDLE) {
@@ -176,6 +184,7 @@ class Assistant(
             } catch (e: Exception) {
                 loading = false
                 state = AState.ERROR
+                DebugLog.add("Voice model: ${e.message}")
                 status = "Voice setup failed: ${e.message ?: "unknown"} (tap the clock to talk)"
             }
         }
@@ -235,6 +244,7 @@ class Assistant(
             status = ""
         } catch (e: Exception) {
             state = AState.ERROR
+            DebugLog.add("Wake word mic: ${e.message}")
             status = "Mic busy: ${e.message ?: "unknown"}"
         }
     }
@@ -259,7 +269,7 @@ class Assistant(
 
     private fun checkWake(json: String?) {
         val text = try { JSONObject(json ?: "{}").optString("text") } catch (_: Exception) { "" }
-        if (text.split(" ").contains("dash")) onWake()
+        if (text.split(" ").contains("flash")) onWake()
     }
 
     private fun onWake() {
@@ -278,23 +288,47 @@ class Assistant(
     }
 
     private fun beginQuestion() {
+        followUp = false
+        endConversation = false
         main.removeCallbacks(clearRunnable)
         heard = ""; answer = ""
         state = AState.LISTENING
         try { onVoiceStart() } catch (_: Exception) {}
         try { tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 150) } catch (_: Exception) {}
-        main.postDelayed({ listenForQuestion() }, 350)
+        main.postDelayed({ listenForQuestion() }, 700)
     }
 
     // ---------- Question ----------
 
+    private var sttAttempt = 0
+    private var useOnDevice = false
+
     private fun listenForQuestion() {
+        sttAttempt = 0
+        startStt()
+    }
+
+    /**
+     * Speech-to-text. Error 11 ("server disconnected") and friends usually mean Google's speech
+     * service dropped the connection, often right after the wake-word listener released the mic.
+     * We retry automatically, alternating between Google's normal and on-device recognizers.
+     */
+    private fun startStt() {
         if (!SpeechRecognizer.isRecognitionAvailable(activity)) {
             finishWith("Speech recognition isn't available on this phone.")
             return
         }
-        stt?.destroy()
-        stt = SpeechRecognizer.createSpeechRecognizer(activity).apply {
+        try { stt?.destroy() } catch (_: Exception) {}
+        stt = null
+        val onDevice = useOnDevice && Build.VERSION.SDK_INT >= 31 &&
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)
+        stt = try {
+            if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(activity)
+            else SpeechRecognizer.createSpeechRecognizer(activity)
+        } catch (_: Exception) {
+            SpeechRecognizer.createSpeechRecognizer(activity)
+        }
+        stt?.apply {
             setRecognitionListener(object : android.speech.RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
@@ -309,24 +343,58 @@ class Assistant(
                 override fun onResults(results: Bundle?) {
                     val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull().orEmpty()
-                    if (text.isBlank()) finishWith("I didn't catch that.")
+                    if (text.isBlank()) { if (followUp) quietEnd() else finishWith("I didn't catch that.") }
                     else { heard = text; ask(text) }
                 }
                 override fun onError(error: Int) {
-                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
-                        finishWith("I didn't catch that.")
-                    else finishWith("Speech error ($error). Try again.")
+                    when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                            if (followUp) quietEnd() else finishWith("I didn't catch that.")
+                        // 11 server disconnected, 4 server, 5 client, 8 busy, 3 audio, 12/13 language
+                        11, 4, 5, 8, 3, 12, 13 -> retryStt(error)
+                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
+                            useOnDevice = true
+                            retryStt(error)
+                        }
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                            finishWith("I need microphone permission. Open settings, then App permissions.")
+                        else -> retryStt(error)
+                    }
                 }
             })
             startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, activity.packageName)
             })
         }
     }
 
+    private fun retryStt(error: Int) {
+        sttAttempt++
+        DebugLog.add("Speech error $error (attempt $sttAttempt, ${if (useOnDevice) "on-device" else "Google"})")
+        if (sttAttempt > 3) {
+            if (followUp) quietEnd()
+            else finishWith("My speech recognition keeps dropping (error $error). Check that the Google app is up to date.")
+            return
+        }
+        // Switch recognizer type and give the mic a moment before trying again.
+        useOnDevice = !useOnDevice
+        main.postDelayed({
+            if (state == AState.LISTENING) startStt()
+        }, 400L + 300L * sttAttempt)
+    }
+
     private fun ask(q: String) {
+        val lower = q.lowercase().trim()
+        if (followUp && Regex("^(no|nope|nothing|that's all|that's it|thanks|thank you|stop|never mind|bye|ok|okay)( thanks| thank you| flash)?[.!]?$").matches(lower)) {
+            endConversation = true
+            speak(if (lower.startsWith("thank")) "You're welcome!" else "Okay.")
+            return
+        }
+        if (System.currentTimeMillis() - lastExchange > 3 * 60_000L) history.clear()
+        offerFollowUp = false
         val local = try { commandHandler(q) } catch (_: Exception) { null }
         if (local != null) {
             speak(local)
@@ -334,7 +402,7 @@ class Assistant(
         }
         val key = prefs.geminiKey
         if (key.isBlank()) {
-            speak("Please add your Gemini API key in Dash settings first.")
+            speak("Please add your Gemini API key in Flash settings first.")
             return
         }
         state = AState.THINKING
@@ -359,20 +427,43 @@ class Assistant(
                 }
                 result ?: "Sorry, I couldn't reach Gemini. $lastError"
             }
+            history += "user" to q
+            history += "model" to reply
+            while (history.size > 16) history.removeAt(0)
+            lastExchange = System.currentTimeMillis()
+            offerFollowUp = !reply.startsWith("Sorry, I couldn't reach Gemini")
+            if (reply.startsWith("Sorry, I couldn't reach Gemini")) DebugLog.add("Gemini: $reply")
             if (active) speak(reply.ifBlank { "I don't have an answer for that." })
+            else quietEnd()
         }
     }
 
-    private fun gemini(q: String, key: String, modelName: String): String {
+    private fun gemini(q: String, key: String, modelName: String): String = try {
+        geminiCall(q, key, modelName, withSearch = true)
+    } catch (e: IOException) {
+        // Some models/keys don't allow Google Search grounding: retry plain.
+        val m = (e.message ?: "").lowercase()
+        if (m.contains("search") || m.contains("tool") || m.contains("grounding")) geminiCall(q, key, modelName, withSearch = false)
+        else throw e
+    }
+
+    private fun geminiCall(q: String, key: String, modelName: String, withSearch: Boolean): String {
         val now = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, h:mm a", Locale.ENGLISH))
-        val sys = "You are Dash, a friendly voice assistant on a desk display in ${prefs.placeName}, India. " +
+        val sys = "You are Flash, a friendly, witty voice assistant on a desk display in ${prefs.placeName}, India. " +
             "It is now $now. $weatherContext " +
-            "Answer in one to three short spoken sentences. No markdown, lists or emojis."
+            "You are having a spoken conversation: remember what was said earlier and answer follow-up questions naturally. " +
+            "Keep answers conversational and usually two to four sentences; go longer only if asked for detail. " +
+            "Use Google Search for anything current like news, scores, prices or events. " +
+            "Your reply is read aloud, so never use markdown, lists, symbols, emojis or URLs."
+        val contents = JSONArray()
+        for ((role, text) in history) {
+            contents.put(JSONObject().put("role", role).put("parts", JSONArray().put(JSONObject().put("text", text))))
+        }
+        contents.put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", q))))
         val body = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
-            .put("contents", JSONArray().put(
-                JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", q))),
-            ))
+            .put("contents", contents)
+        if (withSearch) body.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent"
         val req = Request.Builder()
             .url(url)
@@ -391,7 +482,7 @@ class Assistant(
             .getJSONObject("content").getJSONArray("parts")
         return (0 until parts.length())
             .joinToString(" ") { parts.getJSONObject(it).optString("text") }
-            .replace("*", "").replace("#", "").trim()
+            .replace("*", "").replace("#", "").replace(Regex("\\s+"), " ").trim()
     }
 
     private fun speak(text: String) {
@@ -412,6 +503,24 @@ class Assistant(
 
     private fun afterAnswer() {
         if (state != AState.SPEAKING) return
+        // Keep the conversation going: listen for a follow-up without needing "Hey Flash".
+        if (active && !endConversation && offerFollowUp && hasMic()) {
+            offerFollowUp = false
+            followUp = true
+            state = AState.LISTENING
+            heard = ""
+            try { tone?.startTone(ToneGenerator.TONE_PROP_ACK, 100) } catch (_: Exception) {}
+            main.postDelayed({ if (state == AState.LISTENING) listenForQuestion() }, 300)
+            return
+        }
+        quietEnd()
+    }
+
+    /** Conversation over: go back to waiting for "Hey Flash". */
+    private fun quietEnd() {
+        followUp = false
+        offerFollowUp = false
+        endConversation = false
         state = AState.IDLE
         try { onVoiceEnd() } catch (_: Exception) {}
         if (active && prefs.wakeWordEnabled && model != null) startWake()
